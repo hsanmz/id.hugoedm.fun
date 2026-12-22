@@ -1,0 +1,59 @@
+## Summary
+
+PayPTD is a school fee and financial ledger platform for Pesantren Tahfidz Qur'an dan Digital Ar-Rahman. It handles recurring SPP, event and other invoices, voluntary infaq, payment review, operational expenses, receipts, and cash flow reports. The web application runs on Cloudflare Workers with D1 as its production database. A local SQLite driver supports development and offline testing.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    WEB["Web app\nTanStack Start + React"] --> EDGE["Cloudflare Worker\nSSR, server functions, REST"]
+    ANDROID["Android app\nCapacitor"] --> EDGE
+    EDGE --> CORE["Backend services\nAuth, billing, payments, reports"]
+    CORE --> D1[("Cloudflare D1")]
+    CORE -. "local development and tests" .-> SQLITE[("SQLite")]
+    CORE --> XENDIT["Xendit API v2"]
+    CORE --> WA["WhatsApp and email delivery"]
+    STORAGE["Proof upload"] --> CLOUDINARY["Cloudinary"]
+    STORAGE -. "fallback" .-> D1
+```
+
+TanStack Start server functions validate inputs with Zod and call domain services for authentication, billing, payments, and reporting. Drizzle ORM uses D1 on Workers and libSQL for local SQLite without changing domain queries. Payment proof uploads use signed Cloudinary uploads when configured, with a D1 storage fallback.
+
+## Billing and payment flow
+
+**Recurring SPP.** Tariffs resolve from class-specific settings, then grade-level settings, then the general tariff. Partial unique indexes and conflict-safe batch inserts make monthly invoice generation idempotent, including when the protected cron endpoint is retried.
+
+**Other invoices and installments.** Staff can create event and non-SPP bills with installment rules. Payment validation checks the remaining balance, installment permission, and minimum installment amount.
+
+**Payment channels.** The ledger records cash, manual transfer, and gateway payments separately. Xendit checkout can combine several SPP periods and other bills into one batch. A verified webhook settles pending items with guarded status updates, and retries do not create a second settlement. Payment gateway operation depends on its production credentials; local checkout can run in simulation mode.
+
+**Receipts and reports.** Each payment receives an item receipt number, and a multi-item transaction can also share a batch receipt number. Public receipt pages support both forms. Reports separate bill principal, infaq, transaction counts, and channel totals, with semester SPP recaps and exports.
+
+## Accounts and data access
+
+Roles are superadmin, admin, and parent. Parent access checks the parent-to-student relationship before exposing student payments or accepting a payment request. Passwords use PBKDF2-SHA256 through Web Crypto. Sessions store SHA-256 token digests, expire after 30 days, and can be revoked. Payment status changes include the previous status in the update condition to prevent competing requests from confirming or voiding the same payment twice.
+
+## Main areas
+
+- **Parent portal:** linked-student balances, SPP history, and combined payment checkout.
+- **Administration:** student and parent records, invoice groups, tariffs, staff, expenses, payment review, and archives.
+- **Finance:** cash flow by payment channel, infaq, event reporting, semester SPP recap, spreadsheet export, and printable reports.
+- **Automated delivery:** temporary credentials can be sent through Fonnte, WhatsApp Cloud API, Resend, or a prefilled `wa.me` link according to configured provider availability.
+- **Android:** a Capacitor wrapper shares the web application and backend.
+
+## Stack
+
+- TanStack Start, TanStack Router, React 19, and TypeScript
+- Cloudflare Workers and Cloudflare D1 in production
+- Drizzle ORM with local SQLite for development and tests
+- Xendit API v2 for hosted checkout
+- Capacitor 9 for the Android wrapper
+- Cloudinary for signed payment-proof uploads, with D1 fallback
+
+## Testing
+
+The README reports 47 passing tests across crypto and auth, account scenarios, HTTP/SSR, and performance benchmark suites, with 286 assertions and no failures. This follows the per-suite totals (12 + 23 + 9 + 3); the README's badge separately says 50 tests, so the detailed suite breakdown is used here.
+
+## Deployment
+
+The production application is deployed to Cloudflare Workers. The live site is [payptd.hugoedmoundo.workers.dev](https://payptd.hugoedmoundo.workers.dev). Local development uses Bun or Node.js 24+, with SQLite configured by default. Xendit, messaging, email, and Cloudinary integrations require their corresponding environment secrets; local checkout supports simulation when Xendit credentials are absent.

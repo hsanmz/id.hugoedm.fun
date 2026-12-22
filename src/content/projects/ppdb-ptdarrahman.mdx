@@ -1,76 +1,68 @@
 ## Summary
 
-Admission portal and company profile for Pesantren Tahfidz Qur'an dan Digital Ar-Rahman. One repository holds the public website, the student registration portal, the committee backoffice, the superadmin panel, and the WhatsApp gateway. Every frontend reads from a single Core API, so registration status, committee decisions, and published content come from one data model.
+The PPDB system serves Pesantren Tahfidz Qur'an dan Digital Ar-Rahman through three live entry points: the [public company profile](https://ptd.arrahmanic.org), [applicant portal](https://ppdbptd.arrahmanic.org), and [staff administration panel](https://adminptd.arrahmanic.org). A pnpm and Turborepo monorepo connects the React applicant and committee application, Next.js public site and CMS, FastAPI Core API, and a separately built WhatsApp gateway.
 
-## Context and constraints
-
-Student selection runs through stages that lock in sequence: health questionnaire, document verification, TIU exam, interview, payment, then official documents. If each stage lived in a separate application, candidate status would scatter across systems and drift out of sync. That constraint is why the project is a monorepo with one central API instead of a set of services calling each other.
-
-Two public routes must open without a login because they are scanned from QR codes on printed documents. This shapes the auth design: anything verifiable by the public cannot depend on a user session.
+The Core API is the shared source for applicant status, selection results, payments, staff permissions, and public content. The WhatsApp gateway consumes queued notifications separately from the API request path.
 
 ## Architecture
 
 ```mermaid
-graph TD
-    subgraph Frontends
-        A["Candidate Portal\nReact 19"]
-        B["Committee Backoffice\nReact 19"]
-        C["Public Website\nNext.js"]
-        D["Admin Panel\nReact 19"]
-    end
-
-    API["Core API\nFastAPI"]
-
-    A --> API
-    B --> API
-    C --> API
-    D --> API
-
-    subgraph Modules
-        REG["Registration\n& Verification"]
-        EXM["Examination\n& Scheduling"]
-        PAY["Payments\n& Documents"]
-        ADM["Auth, RBAC\n& Public Verify"]
-    end
-
-    API --> REG
-    API --> EXM
-    API --> PAY
-    API --> ADM
-
-    DB[("MySQL\nsource of truth")]
-    REDIS[("Redis\ncache & sessions")]
-    WA["WA Gateway\nBullMQ"]
-
-    API --> DB
-    API --> REDIS
-    API --> WA
+flowchart LR
+    APPLICANT["Applicant portal\nReact 19 · Vite 8"] --> API["Core API\nFastAPI · Python 3.12"]
+    STAFF["PPDB backoffice\nReact 19 · Vite 8"] --> API
+    ADMIN["Superadmin\nReact 19 · Vite 8"] --> API
+    SITE["Company profile and CMS\nNext.js 16"] --> API
+    API --> MYSQL[("MySQL 8")]
+    API --> REDIS[("Redis 7\nSessions, cache, queue")]
+    API --> XENDIT["Xendit QRIS"]
+    API --> CLOUDINARY["Cloudinary"]
+    REDIS --> WA["WhatsApp gateway\nBullMQ · Node.js · Chromium"]
 ```
 
-The architecture centers on one API that owns all domain logic. Frontends are thin consumers. Background work (WhatsApp, scheduling) is offloaded to Redis and a dedicated gateway so the API stays fast. Public verification runs through read-only endpoints that require no session.
+The applicant portal and committee backoffice share an application. Superadmin and the public site are separate frontends. The API is a modular monolith backed by MySQL and Redis. The WhatsApp gateway is a standalone Node.js service that consumes notification jobs from Redis.
 
-## Features
+## Applicant journey
 
-**Candidate registration.** A seven-step guided form with health questionnaire (ten questions), document upload, TIU exam in Safe Exam Browser, Tahfidz and interview booking, QRIS payment with optional installment, and digital signature for LoA and SKD.
+1. **Register.** Applicants provide student and guardian information, contact details, residence, and a ten-question health questionnaire. The system assigns the only active admission wave.
+2. **Pay the application fee.** Xendit QRIS payment confirmation updates the applicant and wave quota. A public receipt is issued. Education fees after acceptance are disclosed in the LoA and paid outside this application.
+3. **Submit documents.** Applicants upload and submit required identity, family, photo, and school report documents for committee review.
+4. **Take selection exams and Tahfidz assessment.** Academic and psychology CBT use scheduled sessions, timers, autosave, and tab-switch detection. Staff can monitor sessions and unfreeze applicants. Tahfidz selection can be scheduled online or in person.
+5. **Attend interviews.** Applicants and their parents or guardians have integrated interview sessions. WhatsApp reminders can be sent at H-2, H-1, and one hour before a scheduled exam.
+6. **Receive and sign the LoA.** After the committee releases the result, the applicant and guardian sign the digital acceptance letter. This completes the admission flow and locks the submitted profile and health data.
+7. **Receive registration number and group access.** A unique registration number and invite to the new students' WhatsApp group are issued after LoA signing.
+8. **Manage the account.** Applicants can review their submitted information and manage password and avatar. Locked admission data remains read-only.
 
-**Committee backoffice.** Wave management, document verification, rubric scoring, financial monitoring including second-installment tracking, and official document printing (forms, score sheets, receipts, LoA, SKD, ZIP dossier).
+## Staff tools
 
-**Platform administration.** Staff accounts, role and permission matrix per module, audit trail for sensitive changes, broadcast notifications, WhatsApp bot health monitoring, semantic search across the platform, and active session tracking with revocation.
+**PPDB backoffice.** Staff manage admission waves and form fees, verify documents, maintain academic and psychology question banks, schedule and monitor CBT, assess Tahfidz and interviews, combine selection scores, review results, and issue LoAs. A dossier archive provides cross-period search, four continuous official document previews, printing, audit logging, and a ZIP download.
 
-**Public website.** Program information, news, facilities, gallery, interactive 3D hero, staff profiles, and unified login portal.
+**Superadmin.** Platform administrators manage staff accounts and per-module permissions, inspect audit logs, send broadcasts, monitor the WhatsApp bot, and review or revoke active multi-device sessions. The public site also has an internal CMS for institutional content.
 
-**Public verification.** Receipt and LoA pages that anyone can open by scanning a QR code. Receipts carry an HMAC seal so tampered identifiers are rejected.
+## Payments and public verification
 
-**Background notifications.** WhatsApp messages enqueued via BullMQ on Redis, sent by a separate Node service using `whatsapp-web.js` and Chromium. Keeps slow outbound calls off the API request path.
+Xendit creates the QRIS application-fee payment. The webhook checks its callback token and exact amount, then applies an idempotency check before updating the payment and wave quota. A receipt with an HMAC seal can be checked publicly from its QR code at `/kuitansi/:id` or `/receipt/:id`. LoA authenticity and admission status can be checked without a login at `/loa/:registrationNo`.
 
-## Auth and sessions
+If a successful payment arrives after the wave has closed, the API records a `late_payment_exception` for manual staff handling. It does not silently move the applicant to another wave. Education payments such as tuition or uniforms are outside the PPDB application.
 
-HTTP-only Cookie JWT sessions with device tracking and revocation. The superadmin panel enforces an RBAC matrix, records an audit trail, and monitors active sessions.
+## Access and data handling
 
-## Deployment
+Sessions use HTTP-only cookies. Staff permissions follow a per-module hierarchy from `none` through dashboard and read access to CRUD. Applicants, PPDB staff, website administrators, and superadmins have separate access scopes. Device sessions can be reviewed and revoked.
 
-Docker Compose for local (WSL2) and production (VPS with nginx and Let's Encrypt). Local ports: public site 3000, PPDB portal 5173, superadmin 5174, API 8080.
+Health questionnaire data is sensitive. Only authorized admins can open it in an applicant dossier, and access is recorded in the audit log. Once the LoA is signed, profile and health details are locked. Database schema changes go through Alembic migrations.
 
-## Not built yet
+## Notifications and documents
 
-AI chatbot for the public website is planned and not part of the current build.
+The API places WhatsApp jobs in Redis. A standalone BullMQ worker sends messages through `whatsapp-web.js` and Chromium, applies rate limiting, and retries failed deliveries. Notifications cover payment, selection schedules, group access, and reminders.
+
+The system exports A4 registration forms, assessment sheets, receipts, and LoAs. The dossier archive can package the application form and health information, uploaded documents, selection transcript, and LoA as a ZIP file.
+
+## Stack and deployment
+
+- Applicant and staff frontends: React 19, Vite 8, TypeScript, TanStack Query, Zustand, React Router, and Tailwind CSS 3.4
+- Public company profile and CMS: Next.js 16, Tailwind CSS 4, and Three.js
+- API: FastAPI, Python 3.12, SQLAlchemy 2, and Alembic
+- Data and background work: MySQL 8 and Redis 7
+- Integrations: Xendit, Cloudinary, and the WhatsApp gateway
+- Deployment: Docker Compose, with Nginx and Let's Encrypt in the VPS domain setup
+
+The PPDB flow covers the application QRIS fee only. Subsequent education fees are paid through the institution outside this system.
