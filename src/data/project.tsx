@@ -75,7 +75,7 @@ export const PROJECTS = [
   {
     slug: 'payptd',
     title: 'PayPTD',
-    href: 'https://payptd.hugoedmoundo.workers.dev',
+    href: 'https://payptd.hugoedmoundo.workers.dev/?landing=1',
     dates: '2026',
     active: true,
     openSource: true,
@@ -94,7 +94,7 @@ export const PROJECTS = [
     links: [
       {
         type: 'Website',
-        href: 'https://payptd.hugoedmoundo.workers.dev',
+        href: 'https://payptd.hugoedmoundo.workers.dev/?landing=1',
         icon: <GlobeIcon className="size-3" />,
       },
     ],
